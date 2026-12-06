@@ -16,6 +16,7 @@ import torch.nn as nn
 from prototail_ijcnn import (
     UNKNOWN_TARGET,
     CanonicalFeatures,
+    DistributionBatch,
     HostModuleFacade,
     TrainingBatch,
     build_method,
@@ -23,7 +24,12 @@ from prototail_ijcnn import (
     restore_method_state,
     to_canonical_model_output,
 )
-from prototail_ijcnn.adapters.bacon import BACON_CAPABILITIES, BaConThinAdapter
+from prototail_ijcnn.adapters.bacon import (
+    BACON_CAPABILITIES,
+    BaConThinAdapter,
+    adapt_distribution_batch_for_official_dist_est,
+    adapt_distribution_loader_for_official_dist_est,
+)
 from prototail_ijcnn.adapters.selex import SELEX_CAPABILITIES, SELExThinAdapter
 from prototail_ijcnn.adapters.simgcd import SIMGCD_CAPABILITIES, SimGCDThinAdapter
 from prototail_ijcnn.candidate_base import CandidateMixin
@@ -300,6 +306,35 @@ class TestBoundaryAndContracts(unittest.TestCase):
         self.assertTrue(cand2.active)
         restore_method_state(cand2, saved, completed_epoch=10, total_epochs=200)
         self.assertFalse(cand2.active)
+
+    def test_bacon_adapter_converts_1d_distribution_mask_to_2d_for_official_dist_est(self) -> None:
+        imgs = torch.randn(4, 3, 8, 8)
+        targets = torch.tensor([0, 1, -1, -1], dtype=torch.long)
+        sids = torch.tensor([10, 11, 12, 13], dtype=torch.long)
+        mask_1d = torch.tensor([True, True, False, False], dtype=torch.bool)
+        dbatch = DistributionBatch(
+            images=imgs, known_targets=targets, sample_ids=sids, labeled_mask=mask_1d
+        )
+        # Converting DistributionBatch [B] -> [B, 1] preserves official dist_est[:, 0] contract
+        out_imgs, out_targets, out_sids, out_mask = adapt_distribution_batch_for_official_dist_est(dbatch)
+        self.assertEqual(tuple(out_mask.shape), (4, 1))
+        torch.testing.assert_close(out_mask[:, 0], mask_1d)
+        self.assertIs(out_imgs, imgs)
+        self.assertIs(out_targets, targets)
+        self.assertIs(out_sids, sids)
+        # Original DistributionBatch mask stays 1D [B] for PaperDualSelector
+        self.assertEqual(tuple(dbatch.labeled_mask.shape), (4,))
+
+        # Loader wrapper preserves len and converts both 1D and already-2D masks cleanly
+        mask_2d = mask_1d.unsqueeze(1)
+        wrapped = adapt_distribution_loader_for_official_dist_est(
+            [dbatch, (imgs, targets, sids, mask_1d), (imgs, targets, sids, mask_2d)]
+        )
+        self.assertEqual(len(wrapped), 3)
+        for batch in wrapped:
+            _, _, _, m = batch
+            self.assertEqual(tuple(m.shape), (4, 1))
+            torch.testing.assert_close(m[:, 0], mask_1d)
 
     def test_locked_imagenet100_cmc_manifests_and_checksums(self) -> None:
         cmc_dir = REPO_ROOT / "protocols" / "imagenet100_cmc"

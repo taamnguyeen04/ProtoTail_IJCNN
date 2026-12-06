@@ -1,47 +1,69 @@
-# Compatibility Delta, Legacy Pseudo Behavior, and Host Capabilities
+# Compatibility Delta, Official-Native vs Legacy Profiles, and Host Capabilities
 
-## 1. Compatibility Delta Table (Official `JianhongBai/BaCon` `f602de5` vs `legacy_full_no_teacher`)
+## 1. Profile Separation: Official BaCon + Full ProtoTail (Default) vs `legacy_compat` (Historical Comparison)
 
-All baseline compatibility overrides live strictly in the **external** experiment
-workspace (`WORK_ROOT/experiments/integration/bacon/legacy_compat.py` and
-`runtime.py`), **never** in the paper-only `ProtoTail_IJCNN` package.
-Two explicit run profiles are provided:
-- `official_native`: stock `JianhongBai/BaCon` (`f602de5`) algorithm + DINO ViT-B/16 + thin plugin hooks (no silent replacement; NOT launched as an extra run).
-- `legacy_compat`: explicit, logged reproduction profile matching archived `legacy_full_no_teacher` on top of the official `model/bacon.py` host trainer.
+All host orchestration, baseline compatibility helpers, backbone loaders, and run
+configs live strictly in the **external** experiment workspace
+(`WORK_ROOT/experiments/integration/bacon/runtime.py`, `legacy_compat.py`,
+`config_builder.py`, and `WORK_ROOT/experiments/configs/bacon/*.yaml`), **never**
+inside the paper-only `ProtoTail_IJCNN` package.
 
-| Area | Official `JianhongBai/BaCon` (`f602de5`) | `legacy_full_no_teacher` (`legacy_compat`) | External Helper Location |
+Two distinct baseline execution profiles are supported explicitly (and enforced
+against accidental profile renaming in both `config_builder.py` and `BaconRuntime`):
+
+1. **`official_native` — Official BaCon + Full ProtoTail (DEFAULT notebook profile)**:
+   - Host config: `official_bacon_prototail_full_no_teacher.yaml` (`method_config: configs/method/legacy_full.yaml`, `use_momentum_teacher: false`).
+   - **Native BaCon baseline algorithm (`JianhongBai/BaCon` `f602de5`) kept intact**:
+     - Official shared frozen prefix forward (`forward_shared_prefix_with_cl_patches_native`, exposing CL final patch tokens in the same single pass without adding a second ViT pass).
+     - Official `DistillLoss` (self-distillation `teacher_out = student_out.detach()`).
+     - Official supervised CE loss.
+     - Official `model.reg_loss.compute_reg_loss`.
+     - Official `model.loss.info_nce_logits` and `model.loss.SupConLoss`.
+     - Official `model.softconloss.compute_softconloss`.
+     - Official `model.dist_est.dist_est` (unmodified `model/dist_est.py` invoked via `prototail_ijcnn.adapters.bacon.OfficialDistEstLoaderAdapter`, which converts 1D `[B]` distribution masks to 2D `[B, 1]` strictly at the adapter boundary for official `mask_lab_[:, 0]`).
+   - **Full ProtoTail method components (clearly separated from native BaCon losses)**:
+     - Latent Parts (`M=3`, orthogonal init, `part_weight=0.5`, `temp=0.1`, original labeled first view).
+     - Tail Adaptive Capacity Gate (`capacity_w=0.05`, STE top-k, epoch-0 warm-start from `estimated_frequencies`, `gate_lr=0.1, wd=0.0`, `part_lr=0.05`).
+     - Legacy 3-path pseudo components on `main`: `PaperDualSelector` (Known `30..120` step 10; Novel `50..100` step 10), persistent no-remap `PromotionStore`, and extra inline swapped-view pseudo-CE (`w=0.35`, warmup `10`, `conf>=0.7`, skips promoted IDs, logged separately from `native_bacon_total`).
+     - EMA model teacher (`GlobalEMATeacher`): **OFF** (`use_momentum_teacher: false`).
+2. **`legacy_compat` — Historical Comparison Option (archived `AloGCD_FGLT` runtime)**:
+   - Host config: `legacy_full_no_teacher.yaml` (`profile: legacy_compat`, `frequency_estimation_mode: parametric_hungarian`, `use_momentum_teacher: false`).
+   - Preserved strictly as an explicit opt-in option for historical comparison against archived run `pt-diag-full-no-teacher-20261204-081844` (independent CE/CL frozen prefixes, `parametric_hungarian` frequency estimation with known support overwrite + EMA `0.5`, Binomial `SemiConLossCompat` & `distribution_regularizer_compat`).
+
+## 2. Explicit Experiment Settings vs Stock Official `JianhongBai/BaCon` (`f602de5`) Defaults
+
+Even under `profile: official_native`, the IJCNN ImageNet-100 CMC experiment
+uses explicit experimental settings that differ from stock `model/bacon.py` /
+`run_imagenet100.sh` defaults. Every difference is declared in YAML/`CONFIG` and
+printed at startup by `BaconRuntime.configure_startup`:
+
+| Area | Stock Official `JianhongBai/BaCon` (`f602de5`) | Default Notebook (`official_native` + Full ProtoTail) | Historical Option (`legacy_compat`) |
 | --- | --- | --- | --- |
-| Backbone & Finetune | `torch.hub` `dino_vitb16` (patch 16, 196 patches), finetune `blocks >= 11` | `dinov2_vitb14` without register tokens (dim 768, 224px, 256 patches, SHA256 logged), finetune `blocks >= 11` via `parse_block_index`; no silent fallback to DINOv1/random init | `legacy_compat.load_dinov2_backbone_compat`, `configure_finetune_blocks_compat` |
-| Forward Prefix & Patch Exposure | Shared frozen CE prefix fed to both CE and CL block 11; discards patch tokens | Independent CE and CL frozen prefixes under `no_grad`, returning `(CLS, final_norm_patches)` in a single pass per branch without an extra ViT pass; `official_native` exposes CL patches in the same shared-prefix pass | `legacy_compat.forward_global_and_patches_compat`, `forward_shared_prefix_with_cl_patches_native` |
-| Transforms, Split, Seeds & Order | `get_datasets` resets torch/numpy RNG to 416 then randomly re-seeds train via `torch.randint(0, 100000)` | Locked CMC manifests (`5d890ef...`, `7af8432...`) & isolated `RandomState(416)` (`train_membership.tsv` SHA256 `440df91...`), independent deterministic train `seed=0`, raw-row `sample_ids`, `known_targets=-1` for unlabeled, `WeightedRandomSampler(1.0, 3166/9039, N=12205)`, `batch=128`, `drop_last=True`, `workers=2` | `legacy_compat.build_imagenet100_cmc_dataloaders_compat` |
-| Frequency Estimation | `model/dist_est.py` (KMeans + `bacon_rank`), every 10 epochs | `parametric_hungarian` soft-count on CE logits every 10 epochs + overwrite known classes `0..49` with exact ORIGINAL labeled support + EMA smoothing `0.5` + `distribution_logit_adjustment` (preserves reference novel descending mass mapping) | `legacy_compat.estimate_frequencies_parametric_hungarian_compat` |
-| Promotion Masks | None | `PaperDualSelector` (Known epochs 30..120 step 10; Novel epochs 50..100 step 10) + persistent no-remap `PromotionStore`; effective `labeled_mask` gets promotions for native CE/SupCon while `original_labeled_mask` stays immutable for part CE & Known bank writes | `runtime.refresh_support_and_select`, `prepare_batch_preserving_original_mask` |
-| Soft Contrastive Loss | `model/softconloss.py` (hardcoded `.cuda()`, `torch.bernoulli`) | Device-agnostic `torch.distributions.Binomial` + `SemiConLossCompat` (`clamp_min(1e-12)`), exact reference formula | `legacy_compat.soft_pseudo_label_contrastive_loss_compat` |
-| Extra Inline Pseudo-CE | None | Swapped-view inline pseudo-CE on unlabeled samples: warmup 10, `conf >= 0.7`, weight `0.35`, skips promoted sample IDs (enabled ONLY when `extra_inline_pseudo_ce_enabled: true`) | `legacy_compat.extra_inline_pseudo_ce_compat` |
-| Fused Part CE & Gate/Prototype Init | None | Orthogonal latent queries & non-trainable orthogonal bank `(C, 3, 768)`; STE top-k scorer; one-time epoch-0 gate warm-start with jitter; fused part CE on ORIGINAL labeled first view only (`part_weight=0.5, temp=0.1`); capacity MSE weight `0.05`; gate hinge scaling preserved; Known bank EMA `m=0.99` epochs `>=30`, unlabeled bank EMA epochs `30..60` inclusive with strict `conf > 0.7` across all rows `0..99` | Vendored `prototail_ijcnn.legacy.methods.prototail` |
-| Momentum Teacher | Native self-distillation `teacher_out = student_out.detach()` | Native self-distillation KEPT ON; optional `GlobalEMATeacherCompat` (`m0=0.996`) OFF by default (`use_momentum_teacher: false`) in `legacy_full_no_teacher`, preserved in `legacy_full_with_teacher.yaml` | `legacy_compat.GlobalEMATeacherCompat` |
-| Optimization & Backward Routing | Separate `loss_ce.backward()/optimizer_ce.step()` before `loss_cl.backward()/optimizer_cl.step()`; CLI default `wd=5e-5`; FP32 | Single unified backward of `baseline_losses['total'] + method_losses['total']` with `zero_grad` across all disjoint optimizers (`classification`, `contrastive`, `prototail_part`, `prototail_gate`), `wd=1e-4` (gate `wd=0.0`), one `GradScaler` (FP16), AMP skip guard skips EMA bank/teacher update; `T_max=200` with separate `--stop-after-epoch 145` | `runtime.backward_and_step`, `attach_to_official_models` |
-| Evaluation Embedding & KMeans | Normalized CL CLS (768-D), `KMeans(K=100, random_state=0)` on test only | `method.predict(output).features` = `normalize(concat(normalize(CL CLS), normalize(gated mean slots)))` (1536-D, soft gates by `part_scores.argmax`), separate `sklearn_cpu` KMeans (`K=100, seed=0, n_init=10, max_iter=300`) on `unlabeled_train` (9,039) and `test` (5,000), v2 Hungarian + shot groups in `%` | `legacy_compat.evaluate_kmeans_compat`, `clustering_metrics_compat` |
+| Backbone & Finetune | `torch.hub` `dino_vitb16` (patch 16, 196 patches), finetune `blocks >= 11` | **Explicit experiment config**: `dinov2_vitb14` (no register tokens, dim `768`, `224x224`, `256` patches, pinned SHA256 `0b8b82f8...`), finetune `blocks >= 11` via `parse_block_index`; `dino_vitb16` also supported via `CONFIG["model"]["backbone"]` | Same (`dinov2_vitb14`, SHA256 `0b8b82f8...`) |
+| Forward Prefix & Patch Exposure | Shared frozen CE prefix fed to CE & CL block 11; discards patches | **Official shared frozen prefix**, exposing CL final normalized patches in the same pass (`forward_shared_prefix_with_cl_patches_native`) | Independent CE & CL frozen prefixes (`forward_global_and_patches_compat`) |
+| Dataset Split & Seeding | `get_datasets` resets RNG to 416 then randomly re-seeds train via `torch.randint(0, 100000)` | **Explicit experiment config**: Locked ImageNet-100 CMC manifests (`5d890ef...`, `7af8432...`) & isolated `RandomState(416)` (`train_membership.tsv` SHA256 `440df91...`, `3166/3146/5893`), deterministic `train_seed=0`, raw-row `sample_ids`, `known_targets=-1` for unlabeled, `WeightedRandomSampler(1.0, 3166/9039, N=12205)` | Same locked CMC split |
+| Frequency Estimation | `model/dist_est.py` (KMeans + Hungarian alignment), every 10 epochs | **Official `model/dist_est.py`** (`frequency_estimation_mode: official_dist_est`), invoked via thin `[B] -> [B, 1]` mask adapter boundary (`OfficialDistEstLoaderAdapter`), every 10 epochs | `parametric_hungarian` on CE logits + known support overwrite + EMA `0.5` |
+| Native BaCon Losses | `DistillLoss`, supervised CE, `model/reg_loss.py`, `info_nce_logits`, `SupConLoss`, `model/softconloss.py` | **Official primitives called directly** (`compute_reg_loss`, `compute_softconloss`, `DistillLoss`, `info_nce_logits`, `SupConLoss`); reported separately as `native_bacon_total` | `distribution_regularizer_compat` + `soft_pseudo_label_contrastive_loss_compat` (Binomial + `clamp_min(1e-12)`) |
+| Hyperparameters & Optimization | `batch_size=256`, `num_workers=8`, `test_freq=1`, `wd=5e-5`, FP32, separate CE then CL backward; `run_imagenet100.sh` uses `--alpha 0` (CLI default `0.8`) | **Explicit experiment config**: `batch_size=128`, `num_workers=2`, `eval_interval=5`, `wd=1e-4` (gate `0.0`), `alpha=0.8`, `beta=0.5`, `tro=0.5`, `FP16` unified single backward + `GradScaler` across 4 disjoint optimizers, AMP skip guard, `T_max=200` separated from `stop_after_epoch=145` with persisted `best_state` across resume | Same training schedule & optimizer layout |
+| ProtoTail Method & 3-Path Pseudo | None | **Full ProtoTail (ON, teacher OFF)**: Latent Parts (`M=3`), Tail Adaptive Capacity Gate (`capacity_w=0.05`, warm-start ep0), `PaperDualSelector` (Known `30..120`, Novel `50..100`), `PromotionStore` (no-remap), extra inline swapped pseudo-CE (`w=0.35`, warmup `10`, `conf>=0.7`, skips promoted IDs, reported separately) | Same Full ProtoTail math & switches |
+| Evaluation Embedding & KMeans | 768-D normalized CL CLS on test only | 1536-D ProtoTail `method.predict(output).features` (`CL CLS + gated mean slots`), separate `sklearn_cpu` KMeans (`K=100, seed=0, n_init=10, max_iter=300`) on `unlabeled_train` (9,039) and `test` (5,000) | Same evaluation protocol |
 
-## 2. Explicit Method & Three-Path Legacy Pseudo Behavior Table
+## 3. Explicit Method & Three-Path Legacy Pseudo Behavior Table
 
-A single boolean `enable_pseudo_labeling` is insufficient because legacy `main`
-contains three distinct pseudo mechanisms. Every profile declares all switches
-explicitly:
-
-| Profile / Branch | Method Parts + Tail (`capacity_w`) | Known Selector (`30..120`) | Novel Selector (`50..100`) | Persistent Promotion Store | Extra Inline Swapped Pseudo-CE (`w=0.35`, warmup `10`) | EMA Model Teacher (`m0=0.996`) | Native BaCon Self-Distillation & SoftCon |
+| Config / Branch | Baseline Profile | Method Parts + Tail (`capacity_w`) | Known Selector (`30..120`) | Novel Selector (`50..100`) | Persistent Promotion Store | Extra Inline Swapped Pseudo-CE (`w=0.35`, warmup `10`) | EMA Model Teacher (`m0=0.996`) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `main` — `legacy_full_no_teacher` (**default reproduce**) | ON (`0.05`, warm-start ON) | **ON** | **ON** | **ON** | **ON** | **OFF** | ON |
-| `main` — `legacy_full_with_teacher` (preserved, not launched) | ON (`0.05`, warm-start ON) | **ON** | **ON** | **ON** | **ON** | **ON** | ON |
-| `main` — `legacy_prototype_tail` (ablation reference, not launched) | ON (`0.05`, warm-start ON) | **OFF** | **OFF** | **OFF** | **OFF** | **OFF** | ON |
-| `main` — `official_native_prototail` (stock BaCon + hooks, not launched) | ON (`0.05`, warm-start OFF) | **OFF** | **OFF** | **OFF** | **OFF** | **OFF** | ON |
-| `idea1/reliability` (seeded ref for Agent 2) | ON + Reliability (Agent 2) | **OFF** | **OFF** | **OFF** | **OFF** | **OFF** | ON |
-| `idea2/contrastive-matching` (seeded ref for Agent 3) | ON + Matching (Agent 3) | **OFF** | **OFF** | **OFF** | **OFF** | **OFF** | ON |
+| `official_bacon_prototail_full_no_teacher.yaml` (**DEFAULT notebook**) | `official_native` (`official_dist_est`) | ON (`0.05`, warm-start ON) | **ON** | **ON** | **ON** | **ON** | **OFF** |
+| `official_bacon_prototail_pt_only.yaml` (PT-only ablation, NOT default) | `official_native` (`official_dist_est`) | ON (`0.05`, warm-start ON) | **OFF** | **OFF** | **OFF** | **OFF** | **OFF** |
+| `legacy_full_no_teacher.yaml` (historical comparison option) | `legacy_compat` (`parametric_hungarian`) | ON (`0.05`, warm-start ON) | **ON** | **ON** | **ON** | **ON** | **OFF** |
+| `legacy_full_with_teacher.yaml` (preserved, not launched) | `legacy_compat` (`parametric_hungarian`) | ON (`0.05`, warm-start ON) | **ON** | **ON** | **ON** | **ON** | **ON** |
+| `legacy_prototype_tail_no_teacher.yaml` (legacy PT-only ablation) | `legacy_compat` (`parametric_hungarian`) | ON (`0.05`, warm-start ON) | **OFF** | **OFF** | **OFF** | **OFF** | **OFF** |
+| `idea1/reliability` (Agent 2 branch, untouched) | Shared base | ON + Reliability (Agent 2) | **OFF** | **OFF** | **OFF** | **OFF** | **OFF** |
+| `idea2/contrastive-matching` (Agent 3 branch, untouched) | Shared base | ON + Matching (Agent 3) | **OFF** | **OFF** | **OFF** | **OFF** | **OFF** |
 
-## 3. Host Adapter Capabilities & Support Status
+## 4. Host Adapter Capabilities & Support Status
 
 | Host Baseline | Branch Layout | Adapter Module | Support Status | Notes |
 | --- | --- | --- | --- | --- |
-| **BaCon** (`JianhongBai/BaCon` `f602de5`) | Two branches (`classification`, `contrastive`) | `prototail_ijcnn.adapters.bacon` + `adapters/bacon/official_f602de5.patch` | **Implemented (local checks passed; GPU/dataset run NOT RUN)** | Hook-only patch verified via `git apply --check`; external `BaconRuntime` strictly separates `official_native` (`model.reg_loss` + `model.softconloss` + `model.dist_est`) from `legacy_compat` (declared archived compatibility helpers) and persists `best_test_acc` / `best_test_epoch` across resume. |
+| **BaCon** (`JianhongBai/BaCon` `f602de5`) | Two branches (`classification`, `contrastive`) | `prototail_ijcnn.adapters.bacon` + `adapters/bacon/official_f602de5.patch` | **Implemented (local CPU/synthetic checks passed; GPU/dataset run NOT RUN)** | Hook-only patch modifies only `model/bacon.py`; `OfficialDistEstLoaderAdapter` converts 1D `[B]` distribution masks to 2D `[B, 1]` at the adapter boundary for unmodified official `model/dist_est.py`; `BaconRuntime` strictly enforces `official_native` vs `legacy_compat` separation and persists `best_state` across resume. |
 | **SimGCD** | Single branch (`canonical` / `student`) | `prototail_ijcnn.adapters.simgcd` | **CONTRACT ONLY — NOT YET SUPPORTED** | Declarative capability & tensor mapping only; no real SimGCD host hook patch implemented or tested yet. |
 | **SELEx** | Single branch (`canonical` / `student`) | `prototail_ijcnn.adapters.selex` | **CONTRACT ONLY — NOT YET SUPPORTED** | Declarative capability & tensor mapping only; no real SELEx host hook patch implemented or tested yet. |

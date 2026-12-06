@@ -7,7 +7,7 @@ experiment harness.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 import torch
 
@@ -17,7 +17,12 @@ from prototail_ijcnn.adapters.base import (
     map_two_branch_outputs,
     normalize_training_batch,
 )
-from prototail_ijcnn.contracts import HostCapabilities, ModelOutput, TrainingBatch
+from prototail_ijcnn.contracts import (
+    DistributionBatch,
+    HostCapabilities,
+    ModelOutput,
+    TrainingBatch,
+)
 
 BACON_CAPABILITIES = HostCapabilities(
     host_name="bacon",
@@ -120,6 +125,66 @@ def build_bacon_context(
     )
 
 
+def adapt_distribution_batch_for_official_dist_est(
+    batch: Any,
+) -> tuple[Any, Any, Any, torch.Tensor]:
+    """Adapt a distribution batch (``DistributionBatch`` or 4-tuple) to the
+    exact 4-tuple contract consumed by official ``JianhongBai/BaCon``
+    ``model/dist_est.py``, which unpacks
+    ``images, class_labels, uq_idxs_, mask_lab_ = batch`` and indexes
+    ``mask_lab_ = mask_lab_[:, 0]``.
+
+    Converts 1D ``[B]`` masks to ``[B, 1]`` strictly at the adapter boundary
+    without modifying the official ``dist_est`` algorithm.
+    """
+    if isinstance(batch, DistributionBatch) or (
+        hasattr(batch, "images")
+        and hasattr(batch, "known_targets")
+        and hasattr(batch, "sample_ids")
+        and hasattr(batch, "labeled_mask")
+    ):
+        images = batch.images
+        class_labels = batch.known_targets
+        uq_idxs = batch.sample_ids
+        mask_lab = batch.labeled_mask
+    else:
+        images, class_labels, uq_idxs, mask_lab = batch
+
+    mask_tensor = torch.as_tensor(mask_lab)
+    if mask_tensor.ndim == 1:
+        mask_2d = mask_tensor.unsqueeze(1)
+    elif mask_tensor.ndim == 2:
+        mask_2d = mask_tensor
+    else:
+        raise ValueError(
+            "Expected 1D [B] or 2D [B, K] labeled_mask for official dist_est, "
+            f"got shape {tuple(mask_tensor.shape)}"
+        )
+    return images, class_labels, uq_idxs, mask_2d
+
+
+class OfficialDistEstLoaderAdapter:
+    """Thin iterable adapter converting a distribution DataLoader's ``[B]``
+    masks to ``[B, 1]`` for unmodified official ``model/dist_est.py``."""
+
+    def __init__(self, loader: Iterable[Any]) -> None:
+        self.loader = loader
+
+    def __iter__(self) -> Iterator[tuple[Any, Any, Any, torch.Tensor]]:
+        for batch in self.loader:
+            yield adapt_distribution_batch_for_official_dist_est(batch)
+
+    def __len__(self) -> int:
+        return len(self.loader)  # type: ignore[arg-type]
+
+
+def adapt_distribution_loader_for_official_dist_est(
+    loader: Iterable[Any],
+) -> OfficialDistEstLoaderAdapter:
+    """Wrap a distribution loader so official ``dist_est`` receives ``[B, 1]`` masks."""
+    return OfficialDistEstLoaderAdapter(loader)
+
+
 class BaConThinAdapter(ThinHostAdapter):
     capabilities = BACON_CAPABILITIES
 
@@ -160,3 +225,13 @@ class BaConThinAdapter(ThinHostAdapter):
             original_labeled_mask=original_labeled_mask,
             mask_unlabeled_targets=mask_unlabeled_targets,
         )
+
+    def adapt_distribution_batch(
+        self, batch: Any
+    ) -> tuple[Any, Any, Any, torch.Tensor]:
+        return adapt_distribution_batch_for_official_dist_est(batch)
+
+    def adapt_distribution_loader(
+        self, loader: Iterable[Any]
+    ) -> OfficialDistEstLoaderAdapter:
+        return adapt_distribution_loader_for_official_dist_est(loader)

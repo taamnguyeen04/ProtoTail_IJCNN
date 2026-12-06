@@ -15,7 +15,7 @@ ImageNet-100 CMC split lock manifests).
 
 | Branch | Ownership | Scope |
 | --- | --- | --- |
-| `main` (tag `ijcnn-shared-base-v1`) | Agent 1 | Shared contracts, thin BaCon adapter/hook patch, vendored legacy Prototype + Tail + legacy pseudo component (with teacher OFF/ON & prototype-tail configs). |
+| `main` (shared base tags `ijcnn-shared-base-v1`, `v2`, `v3`) | Agent 1 | Shared contracts, packaged `prototail_ijcnn.adapters.*` (incl. official `dist_est` `[B]->[B,1]` boundary adapter), BaCon hook patch, vendored Full ProtoTail (Prototype + Tail + legacy pseudo component, teacher OFF default). |
 | `idea1/reliability` | Agent 2 (seeded from `MAIN_BASE_SHA`) | Removes legacy pseudo component; implements Reliability candidate. |
 | `idea2/contrastive-matching` | Agent 3 (seeded from `MAIN_BASE_SHA`) | Removes legacy pseudo component; implements Contrastive Matching candidate. |
 

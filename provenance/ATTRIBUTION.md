@@ -12,7 +12,8 @@ archived source files.
 - Upstream license: **MIT License**, Copyright (c) 2023 JianhongBai
 - Usage boundary: Checked out in a separate external workspace (`WORK_ROOT/baselines/BaCon/`).
   Only the minimal hook-only patch (`adapters/bacon/official_f602de5.patch`) and
-  thin tensor/context mapper (`adapters/bacon/mapping.py`) reside in this repo.
+  packaged thin tensor/batch/context mapper (`src/prototail_ijcnn/adapters/bacon/mapping.py`)
+  reside in this repo.
 
 ## 2. Archived Legacy Source (External Oracle — Only Method Allowlist Vendored)
 
@@ -44,7 +45,7 @@ archived source files.
   - Observed `main` HEAD commit at preparation: `7764ea0f912e53c92e82eb78a2a1631e92725fc8`
   - Pretrained weights file: `dinov2_vitb14_pretrain.pth` (346,378,731 bytes)
   - Weights SHA256: `0b8b82f85de91b424aded121c7e1dcc2b7bc6d0adeea651bf73a13307fad8c73`
-- DINOv1 source repository (used only in `official_native` profile):
+- DINOv1 source repository (stock official `JianhongBai/BaCon` default backbone; selectable via `CONFIG["model"]["backbone"] = "dino_vitb16"`):
   `https://github.com/facebookresearch/dino`
   - Observed `main` HEAD commit at preparation: `7c446df5b9f45747937fb0d72314eb9f7b66930a`
 - Dataset authority: `https://www.kaggle.com/datasets/minhtmnguyntrn/imagenet100-cmc`

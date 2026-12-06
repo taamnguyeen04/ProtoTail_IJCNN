@@ -42,6 +42,6 @@ explicitly:
 
 | Host Baseline | Branch Layout | Adapter Module | Support Status | Notes |
 | --- | --- | --- | --- | --- |
-| **BaCon** (`JianhongBai/BaCon` `f602de5`) | Two branches (`classification`, `contrastive`) | `adapters/bacon/mapping.py` + `adapters/bacon/official_f602de5.patch` | **Implemented (local checks passed; GPU/dataset run NOT RUN)** | Hook-only patch verified via `git apply --check`; external `BaconRuntime` handles DINOv2, CMC data, and declared compatibility helpers. |
-| **SimGCD** | Single branch (`canonical` / `student`) | `adapters/simgcd/mapping.py` | **CONTRACT ONLY — NOT YET SUPPORTED** | Declarative capability & tensor mapping only; no real SimGCD host hook patch implemented or tested yet. |
-| **SELEx** | Single branch (`canonical` / `student`) | `adapters/selex/mapping.py` | **CONTRACT ONLY — NOT YET SUPPORTED** | Declarative capability & tensor mapping only; no real SELEx host hook patch implemented or tested yet. |
+| **BaCon** (`JianhongBai/BaCon` `f602de5`) | Two branches (`classification`, `contrastive`) | `prototail_ijcnn.adapters.bacon` + `adapters/bacon/official_f602de5.patch` | **Implemented (local checks passed; GPU/dataset run NOT RUN)** | Hook-only patch verified via `git apply --check`; external `BaconRuntime` strictly separates `official_native` (`model.reg_loss` + `model.softconloss` + `model.dist_est`) from `legacy_compat` (declared archived compatibility helpers) and persists `best_test_acc` / `best_test_epoch` across resume. |
+| **SimGCD** | Single branch (`canonical` / `student`) | `prototail_ijcnn.adapters.simgcd` | **CONTRACT ONLY — NOT YET SUPPORTED** | Declarative capability & tensor mapping only; no real SimGCD host hook patch implemented or tested yet. |
+| **SELEx** | Single branch (`canonical` / `student`) | `prototail_ijcnn.adapters.selex` | **CONTRACT ONLY — NOT YET SUPPORTED** | Declarative capability & tensor mapping only; no real SELEx host hook patch implemented or tested yet. |

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -12,13 +13,6 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from adapters.bacon import BACON_CAPABILITIES, BaConThinAdapter
-from adapters.selex import SELEX_CAPABILITIES, SELExThinAdapter
-from adapters.simgcd import SIMGCD_CAPABILITIES, SimGCDThinAdapter
 from prototail_ijcnn import (
     UNKNOWN_TARGET,
     CanonicalFeatures,
@@ -29,12 +23,30 @@ from prototail_ijcnn import (
     restore_method_state,
     to_canonical_model_output,
 )
+from prototail_ijcnn.adapters.bacon import BACON_CAPABILITIES, BaConThinAdapter
+from prototail_ijcnn.adapters.selex import SELEX_CAPABILITIES, SELExThinAdapter
+from prototail_ijcnn.adapters.simgcd import SIMGCD_CAPABILITIES, SimGCDThinAdapter
 from prototail_ijcnn.candidate_base import CandidateMixin
+from prototail_ijcnn.legacy.diagnostics import Observer, audit
 from prototail_ijcnn.legacy.methods.prototail import ProtoTailPlugin
 from prototail_ijcnn.legacy.pseudo import PromotionStore
-from scripts.audit_boundary import audit_repo
-from scripts.extract_legacy import extract as extract_legacy
-from scripts.lock_imagenet100 import EXPECTED as EXPECTED_MANIFESTS
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_repo_script(script_name: str):
+    path = REPO_ROOT / "scripts" / script_name
+    spec = importlib.util.spec_from_file_location(f"_script_{path.stem}", str(path))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+audit_repo = _load_repo_script("audit_boundary.py").audit_repo
+_extract_mod = _load_repo_script("extract_legacy.py")
+extract_legacy = _extract_mod.extract
+EXPECTED_MANIFESTS = _load_repo_script("lock_imagenet100.py").EXPECTED
 
 
 class TestBoundaryAndContracts(unittest.TestCase):
@@ -47,18 +59,54 @@ class TestBoundaryAndContracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             fake_wrapper = Path(td) / "wrapper.py"
             fake_wrapper.write_text("BUNDLE_B64 = 'abc'\n", encoding="utf-8")
-            # Wrong hash fails first; test path guard directly with patched hashes
-            import scripts.extract_legacy as el
-
-            orig_w, orig_b = el.EXPECTED_WRAPPER, el.EXPECTED_B64
+            orig_w, orig_b = _extract_mod.EXPECTED_WRAPPER, _extract_mod.EXPECTED_B64
             try:
                 raw = fake_wrapper.read_bytes()
-                el.EXPECTED_WRAPPER = hashlib.sha256(raw).hexdigest()
-                el.EXPECTED_B64 = hashlib.sha256(b"abc").hexdigest()
+                _extract_mod.EXPECTED_WRAPPER = hashlib.sha256(raw).hexdigest()
+                _extract_mod.EXPECTED_B64 = hashlib.sha256(b"abc").hexdigest()
                 with self.assertRaisesRegex(ValueError, "OUTSIDE ProtoTail_IJCNN"):
                     extract_legacy(fake_wrapper, REPO_ROOT / "illegal_oracle_dest")
             finally:
-                el.EXPECTED_WRAPPER, el.EXPECTED_B64 = orig_w, orig_b
+                _extract_mod.EXPECTED_WRAPPER, _extract_mod.EXPECTED_B64 = orig_w, orig_b
+
+    def test_clean_external_cwd_import_without_repo_on_sys_path(self) -> None:
+        """Verify prototail_ijcnn and prototail_ijcnn.adapters.* import cleanly
+        from outside the repo directory with repo root absent from sys.path."""
+        with tempfile.TemporaryDirectory() as external_dir:
+            code = "\n".join(
+                [
+                    "import sys",
+                    f"assert {str(REPO_ROOT)!r} not in sys.path",
+                    "import prototail_ijcnn",
+                    "import prototail_ijcnn.adapters",
+                    "import prototail_ijcnn.adapters.base",
+                    "import prototail_ijcnn.adapters.bacon",
+                    "import prototail_ijcnn.adapters.simgcd",
+                    "import prototail_ijcnn.adapters.selex",
+                    "from prototail_ijcnn.adapters.bacon import BaConThinAdapter, map_bacon_outputs",
+                    "print('EXTERNAL_IMPORT_OK')",
+                ]
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=external_dir,
+                env={k: v for k, v in __import__("os").environ.items() if k != "PYTHONPATH"},
+                check=True,
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(proc.stdout.strip(), "EXTERNAL_IMPORT_OK")
+
+    def test_diagnostics_observer_is_clean_noop_before_setup(self) -> None:
+        obs = Observer()
+        self.assertFalse(obs.configured)
+        obs("wrote", 0, 1)
+        obs("bank_route", None, None, None, None, None, 0.7)
+        obs("inline_targets", None, None, None, None, None, None, None, None, None)
+        self.assertEqual(obs.disabled_events, set())
+        self.assertTrue(obs.enabled)
+        # Global audit singleton must also not self-disable when unconfigured
+        self.assertEqual(audit.disabled_events, set())
 
     def test_optimizer_groups_returns_only_method_params_without_backbone_probe(self) -> None:
         facade = HostModuleFacade(host_name="plain_host")

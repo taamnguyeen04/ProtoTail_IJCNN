@@ -11,7 +11,7 @@ from typing import Any, Mapping, Sequence
 
 import torch
 
-from adapters.base import (
+from prototail_ijcnn.adapters.base import (
     ThinHostAdapter,
     build_method_context,
     map_two_branch_outputs,

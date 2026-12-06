@@ -39,6 +39,8 @@ def audit_repo(repo_root: Path) -> dict[str, object]:
     violations: list[str] = []
 
     for rel in files:
+        if not (repo_root / rel).is_file():
+            continue
         low = rel.lower()
         for bad in FORBIDDEN_PATH_SUBSTRINGS:
             if bad in low:
@@ -59,7 +61,9 @@ def audit_repo(repo_root: Path) -> dict[str, object]:
                 if banned_token in content:
                     violations.append(f"source file {rel!r} contains forbidden token {banned_token!r}")
 
-    # Verify clean import of prototail_ijcnn does not import a baseline or invoke torch.hub / weight download
+    # Verify clean import of prototail_ijcnn and installed prototail_ijcnn.adapters.*
+    # from outside the repo without adding repo root to sys.path.
+    import tempfile
     check_code = "\n".join(
         [
             "import sys, torch",
@@ -69,18 +73,26 @@ def audit_repo(repo_root: Path) -> dict[str, object]:
             "torch.hub.load_state_dict_from_url = _forbid",
             "before = set(sys.modules)",
             "import prototail_ijcnn",
+            "import prototail_ijcnn.adapters",
+            "import prototail_ijcnn.adapters.bacon",
+            "import prototail_ijcnn.adapters.simgcd",
+            "import prototail_ijcnn.adapters.selex",
             "added = sorted(set(sys.modules) - before)",
             "bad = [m for m in added if m == 'torch.hub' or m.startswith(('prototail_gcd', 'model.bacon', 'baselines'))]",
             "assert not bad, f'Unexpected imports on package import: {bad}'",
             "print('CLEAN_IMPORT_OK')",
         ]
     )
-    import_check = subprocess.run(
-        [sys.executable, "-c", check_code],
-        check=True,
-        text=True,
-        capture_output=True,
-    )
+    with tempfile.TemporaryDirectory() as ext_cwd:
+        clean_env = {k: v for k, v in __import__("os").environ.items() if k != "PYTHONPATH"}
+        import_check = subprocess.run(
+            [sys.executable, "-c", check_code],
+            cwd=ext_cwd,
+            env=clean_env,
+            check=True,
+            text=True,
+            capture_output=True,
+        )
 
     result = {
         "repo_root": str(repo_root),

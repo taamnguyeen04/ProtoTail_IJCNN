@@ -10,7 +10,7 @@ from typing import Any, Sequence
 
 import torch
 
-from adapters.base import (
+from prototail_ijcnn.adapters.base import (
     ThinHostAdapter,
     map_single_branch_outputs,
     normalize_training_batch,

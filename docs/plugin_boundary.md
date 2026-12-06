@@ -7,8 +7,8 @@ optimizers and training/evaluation loops belong to the baseline host.
 
 | Location | Contents |
 | --- | --- |
-| `src/prototail_ijcnn/` | Paper implementation and host-neutral contracts |
-| `adapters/` | Thin feature/batch mappings and hook-only integration patches |
+| `src/prototail_ijcnn/` | Paper implementation, host-neutral contracts, and installable thin adapters (`prototail_ijcnn.adapters.*`) |
+| `adapters/` | Reviewed hook-only integration patches against external official baselines (`adapters/bacon/official_f602de5.patch`) |
 | `configs/method/` | Paper method settings; no native baseline training recipe |
 | `protocols/` | Small paper split manifests and verification metadata |
 | `scripts/` | Method tooling; complete oracle extraction targets external storage |

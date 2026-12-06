@@ -1,5 +1,5 @@
 diff --git a/model/bacon.py b/model/bacon.py
-index 8c5feaf..7467e75 100644
+index 8c5feaf..14377a1 100644
 --- a/model/bacon.py
 +++ b/model/bacon.py
 @@ -24,6 +24,35 @@ from model.reg_loss import compute_reg_loss
@@ -38,7 +38,7 @@ index 8c5feaf..7467e75 100644
  
  class CE_Head(nn.Module):
      def __init__(self, in_dim, out_dim, use_bn=False, norm_last_layer=True,
-@@ -51,7 +80,122 @@ def get_mean_lr(optimizer):
+@@ -51,7 +80,125 @@ def get_mean_lr(optimizer):
      return torch.mean(torch.Tensor([param_group['lr'] for param_group in optimizer.param_groups])).item()
  
  
@@ -59,7 +59,6 @@ index 8c5feaf..7467e75 100644
 +        dist_loader = distribution_loader if distribution_loader is not None else train_all_test_trans_loader
 +        runtime.output_dir.mkdir(parents=True, exist_ok=True)
 +        metrics_path = runtime.output_dir / f"{runtime.run_name}.metrics.jsonl"
-+        best_test_acc = -1.0
 +        for epoch in range(runtime.start_epoch, args.epochs):
 +            args.current_epoch = epoch
 +            runtime.refresh_support_and_select(
@@ -80,7 +79,10 @@ index 8c5feaf..7467e75 100644
 +                        output = method.augment_output(output)
 +                    baseline_losses = runtime.compute_official_losses_with_declared_compatibility(
 +                        output, batch, epoch, cluster_criterion, args,
-+                        info_nce_fn=info_nce_logits, sup_con_cls=SupConLoss,
++                        info_nce_fn=info_nce_logits,
++                        sup_con_cls=SupConLoss,
++                        compute_reg_loss_fn=compute_reg_loss,
++                        compute_softconloss_fn=compute_softconloss,
 +                    )
 +                    step_ctx = runtime.step_context(epoch)
 +                    extra = (
@@ -97,10 +99,11 @@ index 8c5feaf..7467e75 100644
 +                loss_record_cl.update(float(baseline_losses['loss_cl'].detach().item()), bsz)
 +                if batch_idx % args.print_freq == 0:
 +                    args.logger.info(
-+                        'Epoch: [{}][{}/{}]\t loss_ce {:.5f} loss_cl {:.5f} method {:.5f} stepped {}'
++                        'Epoch: [{}][{}/{}]\t native_ce {:.5f} inline_pseudo {:.5f} native_cl {:.5f} method {:.5f} stepped {}'
 +                        .format(epoch, batch_idx, len(train_loader),
-+                                baseline_losses['loss_ce'].detach().item(),
-+                                baseline_losses['loss_cl'].detach().item(),
++                                baseline_losses['native_loss_ce'].detach().item(),
++                                baseline_losses['prototail_inline_pseudo_ce'].detach().item(),
++                                baseline_losses['native_loss_cl'].detach().item(),
 +                                extra['total'].detach().item(),
 +                                stepped)
 +                    )
@@ -112,6 +115,8 @@ index 8c5feaf..7467e75 100644
 +                'loss_ce': loss_record_ce.avg,
 +                'loss_cl': loss_record_cl.avg,
 +                'amp_skipped_steps': runtime.amp_skipped_steps,
++                'best_test_acc': runtime.best_test_acc,
++                'best_test_epoch': runtime.best_test_epoch,
 +            }
 +            should_eval = (
 +                completed_epoch % runtime.eval_interval == 0
@@ -120,22 +125,20 @@ index 8c5feaf..7467e75 100644
 +            )
 +            if should_eval:
 +                if test_loader_unlabelled is not None:
-+                    record['unlabeled_train'] = runtime.evaluate_split(
++                    unl_metrics = runtime.evaluate_split(
 +                        'unlabeled_train', test_loader_unlabelled,
 +                        ce_backbone, ce_head, cl_backbone, cl_head, epoch,
 +                    )
++                    record['unlabeled_train'] = unl_metrics
++                    runtime.maybe_update_best_unlabeled(unl_metrics, completed_epoch)
 +                test_metrics = runtime.evaluate_split(
 +                    'test', test_loader,
 +                    ce_backbone, ce_head, cl_backbone, cl_head, epoch,
 +                )
 +                record['test'] = test_metrics
-+                if float(test_metrics['all_acc']) > best_test_acc:
-+                    best_test_acc = float(test_metrics['all_acc'])
-+                    runtime.save_checkpoint(
-+                        runtime.output_dir / f"{runtime.run_name}.best.pt",
-+                        completed_epoch=completed_epoch,
-+                        extra_meta={'best_test_metrics': test_metrics},
-+                    )
++                runtime.maybe_update_best_test(test_metrics, completed_epoch)
++                record['best_test_acc'] = runtime.best_test_acc
++                record['best_test_epoch'] = runtime.best_test_epoch
 +            with metrics_path.open('a', encoding='utf-8') as mf:
 +                mf.write(json.dumps(record, sort_keys=True) + '\n')
 +            if (
@@ -162,7 +165,7 @@ index 8c5feaf..7467e75 100644
      def set_model(train=False, eval=False):
          assert (train ^ eval)
          if train:
-@@ -240,7 +384,17 @@ def train_dual(ce_backbone, ce_head, cl_backbone, cl_head, train_loader, test_lo
+@@ -240,7 +387,17 @@ def train_dual(ce_backbone, ce_head, cl_backbone, cl_head, train_loader, test_lo
          f'Metrics with best model on test set: All: {best_test_acc_all_cl:.1f} Old: {best_test_acc_old_cl:.1f} New: {best_test_acc_new_cl:.1f} ')
  
  
@@ -181,7 +184,7 @@ index 8c5feaf..7467e75 100644
      model.eval()
  
      all_feats = []
-@@ -316,6 +470,9 @@ if __name__ == "__main__":
+@@ -316,6 +473,9 @@ if __name__ == "__main__":
      parser.add_argument('--tro', default=0.5, type=float)
      parser.add_argument('--stop_epoch', default=200, type=int)
      parser.add_argument('--imb_ratio', default=100, type=int)
@@ -191,7 +194,7 @@ index 8c5feaf..7467e75 100644
  
      # ----------------------
      # INIT
-@@ -329,8 +486,11 @@ if __name__ == "__main__":
+@@ -329,8 +489,11 @@ if __name__ == "__main__":
          with open('configs/' + args.config_file, 'r') as f:
              args = parser.parse_args(f.read().split())
  
@@ -204,7 +207,7 @@ index 8c5feaf..7467e75 100644
      args = get_class_splits(args)
      total_class = 100 if args.dataset_name != 'cifar10' else 10
  
-@@ -349,87 +509,94 @@ if __name__ == "__main__":
+@@ -349,87 +512,94 @@ if __name__ == "__main__":
      args.interpolation = 3
      args.crop_pct = 0.875
  
@@ -377,7 +380,7 @@ index 8c5feaf..7467e75 100644
  
      # ----------------------
      # PROJECTION HEAD
-@@ -437,9 +604,11 @@ if __name__ == "__main__":
+@@ -437,9 +607,11 @@ if __name__ == "__main__":
  
      from model import vision_transformer as vits
  
@@ -392,7 +395,7 @@ index 8c5feaf..7467e75 100644
  
      cl_backbone = deepcopy(backbone)
      ce_backbone = deepcopy(backbone)
-@@ -452,7 +621,12 @@ if __name__ == "__main__":
+@@ -452,7 +624,12 @@ if __name__ == "__main__":
      ce_head = ce_head.to(device)
      cl_backbone = cl_backbone.to(device)
      cl_head = cl_head.to(device)

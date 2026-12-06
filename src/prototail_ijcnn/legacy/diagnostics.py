@@ -48,11 +48,24 @@ def combine(batches, width):
 class Observer:
     def __init__(self):
         self.enabled = True
+        self.configured = False
+        self._epoch_active = False
         self.disabled_events = set()
+        self.visits = []
+        self.bank = []
+        self.inline = []
+        self.writes = None
 
     @torch.no_grad()
     def __call__(self, event, *args):
         if not self.enabled or event in self.disabled_events:
+            return
+        if event != 'setup' and not self.configured:
+            return
+        if (
+            event in ('visit', 'gradients', 'inline_targets', 'bank_route', 'wrote', 'train_end', 'eval_batch', 'eval_end')
+            and not self._epoch_active
+        ):
             return
         try:
             if event == 'begin':
@@ -143,6 +156,7 @@ class Observer:
             writes='actual per-batch, per-target assignments; known/source=original labels, unlabeled/source=confidence rule, destination may be known',
             quartiles='[min,p25,median,p75,max]', feature_cache='test only, exact KMeans input dtype. Halves are normalized global / local times common normalization. Epochs 35 and 100.'))
         print(f'[diagnostics] {self.root} | actual IR={counts.max()/counts.min():.2f}', flush=True)
+        self.configured = True
 
     def begin(self, epoch):
         self.ep = epoch + 1
@@ -156,6 +170,7 @@ class Observer:
         self.grad = {}
         self.batch_obs = []
         self.lr = {n:[g['lr'] for g in opt.param_groups] for n,opt in self.optimizers.items()}
+        self._epoch_active = True
 
     def visit(self, batch, output, ctx):
         mask = batch.original_labeled_mask if batch.original_labeled_mask is not None else batch.labeled_mask

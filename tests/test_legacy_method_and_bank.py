@@ -1,19 +1,12 @@
 """Legacy ProtoTail method math, bank boundaries, selector/store, and shared math_utils tests."""
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from adapters.bacon import map_bacon_outputs
 from prototail_ijcnn import (
     HostModuleFacade,
     TrainingBatch,
@@ -21,6 +14,7 @@ from prototail_ijcnn import (
     export_method_state,
     restore_method_state,
 )
+from prototail_ijcnn.adapters.bacon import map_bacon_outputs
 from prototail_ijcnn.legacy.pseudo import PaperDualSelector, PromotionStore
 from prototail_ijcnn.legacy.pseudo.paper_selector import Snapshot
 from prototail_ijcnn.math_utils import normalized_embedding, soft_slot_ema, weighted_part_logits

@@ -38,7 +38,7 @@
   "dinov2_upstream_commit_observed": "7764ea0f912e53c92e82eb78a2a1631e92725fc8",
   "dino_upstream_commit_observed": "7c446df5b9f45747937fb0d72314eb9f7b66930a",
   "official_hook_patch": "adapters/bacon/official_f602de5.patch",
-  "official_hook_patch_sha256": "45079e5fe75441e73de0d7c4129687fb16d098eeddfb455ebb88a95938c049e2",
+  "official_hook_patch_sha256": "e35cc5d3956ee55fb58a5e556e7c64bb72aa47bc4fe9b8e747d310cc5edffa52",
   "imagenet100_cmc_manifest_sha256": {
     "imageNet_100_LT_train_cmc.txt": "5d890ef223553119006b11f08f0f4c5345f5ec66ce552b42766cfa92ca0c6a76",
     "ImageNet_100_test_cmc.txt": "7af8432f199b1953e66d6f27f2ee65cd9c8a7c2ea66e5b53b84ffb3f738b9dd9"

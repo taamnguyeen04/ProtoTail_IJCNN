@@ -1,0 +1,26 @@
+{
+  "contracts.py": {
+    "original_sha256": "f7a1d182920d8fa330918684d851d8779c6d1d55159974a013ee69bd80caaab0",
+    "vendored_sha256": "f7a1d182920d8fa330918684d851d8779c6d1d55159974a013ee69bd80caaab0"
+  },
+  "diagnostics.py": {
+    "original_sha256": "cfb8f31bcd8575161a30d4d73d3c01f6bc6423bfdd5d8ee0ce47f6f4ff50bd58",
+    "vendored_sha256": "cfb8f31bcd8575161a30d4d73d3c01f6bc6423bfdd5d8ee0ce47f6f4ff50bd58"
+  },
+  "methods/prototail.py": {
+    "original_sha256": "1659c95897569e2dd9343060bff3d619b64de0b51bb78498aaaf119b51dfd6de",
+    "vendored_sha256": "64fb62b5eb5041962cc6aa07096bd5f9403f1871e154676914bf5302e798f43e"
+  },
+  "pseudo/__init__.py": {
+    "original_sha256": "fb9cb4482f184d5e4d9b1419e36be91a6d415909633c9b6cf3dcd71dc6487902",
+    "vendored_sha256": "1b6e91bfad6cfb3b8cdff1c5720fb44d0a2d60a392fa8257ed78ea920e0585c3"
+  },
+  "pseudo/paper_selector.py": {
+    "original_sha256": "9b33b55a26bcc4ebdfc0bd74745520c0e1c785dabf6d09f23abaeada854f0981",
+    "vendored_sha256": "6d7649cca3e2beeabe7ff3bfef32fa1cba1665f6e5ba73e2ae9741ed0c828ad8"
+  },
+  "pseudo/promotion_store.py": {
+    "original_sha256": "65745df8738072e6554a5e0e7cfb4f88f9385792c6421a81627317e80b6bc660",
+    "vendored_sha256": "65745df8738072e6554a5e0e7cfb4f88f9385792c6421a81627317e80b6bc660"
+  }
+}

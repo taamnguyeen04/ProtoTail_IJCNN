@@ -1,0 +1,25 @@
+{
+  "split_seed": 416,
+  "training_seed": 0,
+  "known_class_ids": [
+    0,
+    49
+  ],
+  "novel_class_ids": [
+    50,
+    99
+  ],
+  "labeled_known": 3166,
+  "unlabeled_known": 3146,
+  "unlabeled_novel": 5893,
+  "train": 12205,
+  "test": 5000,
+  "min_class_support": 6,
+  "max_class_support": 1280,
+  "realized_ir": 213.33333333333334,
+  "manifest_sha256": {
+    "imageNet_100_LT_train_cmc.txt": "5d890ef223553119006b11f08f0f4c5345f5ec66ce552b42766cfa92ca0c6a76",
+    "ImageNet_100_test_cmc.txt": "7af8432f199b1953e66d6f27f2ee65cd9c8a7c2ea66e5b53b84ffb3f738b9dd9"
+  },
+  "membership_tsv_sha256": "440df91d26880a3df1b7e8e800de44da445e690c8321b49fb3e66014f2518b39"
+}

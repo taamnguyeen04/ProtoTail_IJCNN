@@ -1,0 +1,409 @@
+diff --git a/model/bacon.py b/model/bacon.py
+index 8c5feaf..7467e75 100644
+--- a/model/bacon.py
++++ b/model/bacon.py
+@@ -24,6 +24,35 @@ from model.reg_loss import compute_reg_loss
+ from model.softconloss import compute_softconloss
+ import os
+ import sys
++import importlib.util
++import json
++from pathlib import Path
++import yaml
++
++
++def _load_external_prototail_runtime(config_path, args):
++    """Dynamically load external BaconRuntime outside the plugin package."""
++    cfg_file = Path(config_path).resolve()
++    raw = yaml.safe_load(cfg_file.read_text(encoding='utf-8')) or {}
++    integ = raw.get('integration', {}) if isinstance(raw, dict) else {}
++    runtime_spec = os.environ.get('PROTOTAIL_BACON_RUNTIME') or integ.get('runtime_path')
++    if not runtime_spec:
++        raise ValueError(
++            "Missing integration.runtime_path in --prototail-config YAML "
++            "(or PROTOTAIL_BACON_RUNTIME env var)"
++        )
++    runtime_path = Path(runtime_spec)
++    if not runtime_path.is_absolute():
++        runtime_path = (cfg_file.parent / runtime_path).resolve()
++    if not runtime_path.is_file():
++        raise FileNotFoundError(f"External BaconRuntime not found: {runtime_path}")
++    spec = importlib.util.spec_from_file_location("prototail_external_bacon_runtime", str(runtime_path))
++    if spec is None or spec.loader is None:
++        raise RuntimeError(f"Unable to load runtime module from {runtime_path}")
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    runtime_cls = getattr(module, str(integ.get('runtime_class', 'BaconRuntime')))
++    return runtime_cls.from_config(cfg_file, args=args)
+ 
+ class CE_Head(nn.Module):
+     def __init__(self, in_dim, out_dim, use_bn=False, norm_last_layer=True,
+@@ -51,7 +80,122 @@ def get_mean_lr(optimizer):
+     return torch.mean(torch.Tensor([param_group['lr'] for param_group in optimizer.param_groups])).item()
+ 
+ 
+-def train_dual(ce_backbone, ce_head, cl_backbone, cl_head, train_loader, test_loader, args):
++def train_dual(ce_backbone, ce_head, cl_backbone, cl_head, train_loader, test_loader, args, runtime=None, test_loader_unlabelled=None, distribution_loader=None):
++    if runtime is not None:
++        method = runtime.attach_to_official_models(
++            ce_backbone, ce_head, cl_backbone, cl_head, args, get_params_groups_fn=get_params_groups
++        )
++        cluster_criterion = DistillLoss(
++            args.warmup_teacher_temp_epochs,
++            args.epochs,
++            args.n_views,
++            args.warmup_teacher_temp,
++            args.teacher_temp,
++            args=args,
++        )
++        dist_loader = distribution_loader if distribution_loader is not None else train_all_test_trans_loader
++        runtime.output_dir.mkdir(parents=True, exist_ok=True)
++        metrics_path = runtime.output_dir / f"{runtime.run_name}.metrics.jsonl"
++        best_test_acc = -1.0
++        for epoch in range(runtime.start_epoch, args.epochs):
++            args.current_epoch = epoch
++            runtime.refresh_support_and_select(
++                epoch, ce_backbone, ce_head, cl_backbone, cl_head, dist_loader, args,
++                official_dist_est_fn=dist_est,
++            )
++            loss_record_ce = AverageMeter()
++            loss_record_cl = AverageMeter()
++            for batch_idx, raw_batch in enumerate(train_loader):
++                batch = runtime.prepare_batch_preserving_original_mask(raw_batch)
++                runtime.zero_grad()
++                with runtime.autocast():
++                    output = runtime.expose_official_outputs(
++                        ce_backbone, ce_head, cl_backbone, cl_head, batch,
++                        grad_from_block=args.grad_from_block,
++                    )
++                    if method is not None:
++                        output = method.augment_output(output)
++                    baseline_losses = runtime.compute_official_losses_with_declared_compatibility(
++                        output, batch, epoch, cluster_criterion, args,
++                        info_nce_fn=info_nce_logits, sup_con_cls=SupConLoss,
++                    )
++                    step_ctx = runtime.step_context(epoch)
++                    extra = (
++                        method.compute_losses(output, batch, step_ctx)
++                        if method is not None
++                        else {'total': baseline_losses['total'].new_zeros(())}
++                    )
++                    total_loss = baseline_losses['total'] + extra['total']
++                stepped = runtime.backward_and_step(total_loss, epoch=epoch)
++                if stepped and method is not None:
++                    method.after_optimizer_step(output, batch, step_ctx)
++                bsz = int(batch.sample_ids.numel())
++                loss_record_ce.update(float(baseline_losses['loss_ce'].detach().item()), bsz)
++                loss_record_cl.update(float(baseline_losses['loss_cl'].detach().item()), bsz)
++                if batch_idx % args.print_freq == 0:
++                    args.logger.info(
++                        'Epoch: [{}][{}/{}]\t loss_ce {:.5f} loss_cl {:.5f} method {:.5f} stepped {}'
++                        .format(epoch, batch_idx, len(train_loader),
++                                baseline_losses['loss_ce'].detach().item(),
++                                baseline_losses['loss_cl'].detach().item(),
++                                extra['total'].detach().item(),
++                                stepped)
++                    )
++
++            runtime.step_schedulers()
++            completed_epoch = epoch + 1
++            record = {
++                'epoch': completed_epoch,
++                'loss_ce': loss_record_ce.avg,
++                'loss_cl': loss_record_cl.avg,
++                'amp_skipped_steps': runtime.amp_skipped_steps,
++            }
++            should_eval = (
++                completed_epoch % runtime.eval_interval == 0
++                or completed_epoch == args.epochs
++                or runtime.should_stop_after_epoch(completed_epoch)
++            )
++            if should_eval:
++                if test_loader_unlabelled is not None:
++                    record['unlabeled_train'] = runtime.evaluate_split(
++                        'unlabeled_train', test_loader_unlabelled,
++                        ce_backbone, ce_head, cl_backbone, cl_head, epoch,
++                    )
++                test_metrics = runtime.evaluate_split(
++                    'test', test_loader,
++                    ce_backbone, ce_head, cl_backbone, cl_head, epoch,
++                )
++                record['test'] = test_metrics
++                if float(test_metrics['all_acc']) > best_test_acc:
++                    best_test_acc = float(test_metrics['all_acc'])
++                    runtime.save_checkpoint(
++                        runtime.output_dir / f"{runtime.run_name}.best.pt",
++                        completed_epoch=completed_epoch,
++                        extra_meta={'best_test_metrics': test_metrics},
++                    )
++            with metrics_path.open('a', encoding='utf-8') as mf:
++                mf.write(json.dumps(record, sort_keys=True) + '\n')
++            if (
++                completed_epoch % runtime.save_freq == 0
++                or completed_epoch == args.epochs
++                or runtime.should_stop_after_epoch(completed_epoch)
++            ):
++                runtime.save_checkpoint(
++                    runtime.output_dir / "model_last.pt",
++                    completed_epoch=completed_epoch,
++                )
++            if runtime.should_stop_after_epoch(completed_epoch):
++                runtime.save_checkpoint(
++                    runtime.output_dir / f"checkpoint_epoch{completed_epoch}.pt",
++                    completed_epoch=completed_epoch,
++                )
++                args.logger.info(
++                    f"Stopped at completed epoch {completed_epoch} (planned T_max={args.epochs}); "
++                    "resumable state saved."
++                )
++                break
++        return
++
+     def set_model(train=False, eval=False):
+         assert (train ^ eval)
+         if train:
+@@ -240,7 +384,17 @@ def train_dual(ce_backbone, ce_head, cl_backbone, cl_head, train_loader, test_lo
+         f'Metrics with best model on test set: All: {best_test_acc_all_cl:.1f} Old: {best_test_acc_old_cl:.1f} New: {best_test_acc_new_cl:.1f} ')
+ 
+ 
+-def test(model, test_loader, epoch, save_name, args, train_loader):
++def test(model, test_loader, epoch, save_name, args, train_loader, runtime=None, official_models=None):
++    if runtime is not None and official_models is not None:
++        return runtime.evaluate_split(
++            save_name,
++            test_loader,
++            official_models['ce_backbone'],
++            official_models['ce_head'],
++            official_models['cl_backbone'],
++            official_models['cl_head'],
++            epoch,
++        )
+     model.eval()
+ 
+     all_feats = []
+@@ -316,6 +470,9 @@ if __name__ == "__main__":
+     parser.add_argument('--tro', default=0.5, type=float)
+     parser.add_argument('--stop_epoch', default=200, type=int)
+     parser.add_argument('--imb_ratio', default=100, type=int)
++    parser.add_argument('--prototail-config', dest='prototail_config', default='', type=str)
++    parser.add_argument('--stop-after-epoch', dest='stop_after_epoch', default=None, type=int)
++    parser.add_argument('--resume-checkpoint', dest='resume_checkpoint', default='', type=str)
+ 
+     # ----------------------
+     # INIT
+@@ -329,8 +486,11 @@ if __name__ == "__main__":
+         with open('configs/' + args.config_file, 'r') as f:
+             args = parser.parse_args(f.read().split())
+ 
++    runtime = _load_external_prototail_runtime(args.prototail_config, args) if args.prototail_config else None
++    if runtime is not None:
++        args = runtime.configure_startup(args)
+ 
+-    device = torch.device('cuda:0')
++    device = runtime.device if runtime is not None else torch.device('cuda:0')
+     args = get_class_splits(args)
+     total_class = 100 if args.dataset_name != 'cifar10' else 10
+ 
+@@ -349,87 +509,94 @@ if __name__ == "__main__":
+     args.interpolation = 3
+     args.crop_pct = 0.875
+ 
+-    backbone = torch.hub.load('facebookresearch/dino:main', 'dino_vitb16')
+-    
+-    args.image_size = 224
+-    args.feat_dim = 768
+-    args.num_mlp_layers = 3
+-
+-    # ----------------------
+-    # HOW MUCH OF BASE MODEL TO FINETUNE
+-    # ----------------------
+-    for m in backbone.parameters():
+-        m.requires_grad = False
+-
+-    # Only finetune layers from block 'args.grad_from_block' onwards
+-    for name, m in backbone.named_parameters():
+-        if 'block' in name:
+-            block_num = int(name.split('.')[1])
+-            if block_num >= args.grad_from_block:
+-                m.requires_grad = True
++    if runtime is not None:
++        backbone = runtime.build_backbone(args)
++        runtime.configure_finetune_blocks(backbone, args)
++    else:
++        backbone = torch.hub.load('facebookresearch/dino:main', 'dino_vitb16')
++
++        args.image_size = 224
++        args.feat_dim = 768
++        args.num_mlp_layers = 3
++
++        # ----------------------
++        # HOW MUCH OF BASE MODEL TO FINETUNE
++        # ----------------------
++        for m in backbone.parameters():
++            m.requires_grad = False
++
++        # Only finetune layers from block 'args.grad_from_block' onwards
++        for name, m in backbone.named_parameters():
++            if 'block' in name:
++                block_num = int(name.split('.')[1])
++                if block_num >= args.grad_from_block:
++                    m.requires_grad = True
+ 
+     args.logger.info('model build')
+ 
+-    # --------------------
+-    # CONTRASTIVE TRANSFORM
+-    # --------------------
+-    train_transform, test_transform = get_transform(args.transform, image_size=args.image_size, args=args)
+-    train_transform = ContrastiveLearningViewGenerator(base_transform=train_transform, n_views=args.n_views)
+-    # --------------------
+-    # DATASETS
+-    # --------------------
+-    train_dataset, test_dataset, unlabelled_train_examples_test, datasets = get_datasets(args.dataset_name,
+-                                                                                         train_transform,
+-                                                                                         test_transform,
+-                                                                                         args)
+-
+-    seed = torch.randint(0, 100000, (1,)).item()
+-    torch.manual_seed(seed)
+-    torch.cuda.manual_seed(seed)
+-    torch.cuda.manual_seed_all(seed)
+-    np.random.seed(seed)
+-    random.seed(seed)
+-
+-    # --------------------
+-    # SAMPLER
+-    # Sampler which balances labelled and unlabelled examples in each batch
+-    # --------------------
+-    label_len = len(train_dataset.labelled_dataset)
+-    unlabelled_len = len(train_dataset.unlabelled_dataset)
+-
+-    sample_weights = [1 if i < label_len else label_len / unlabelled_len for i in range(len(train_dataset))]
+-    sample_weights = torch.DoubleTensor(sample_weights)
+-    sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=len(train_dataset))
+-
+-    train_all_test_trans = deepcopy(train_dataset)
+-    train_labelled_test_trans = deepcopy(train_dataset.labelled_dataset)
+-    train_unlabelled_test_trans = deepcopy(train_dataset.unlabelled_dataset)
+-
+-    train_all_test_trans.labelled_dataset.transform = test_transform
+-
+-    train_all_test_trans.unlabelled_dataset.datasets[0].transform = test_transform
+-    train_all_test_trans.unlabelled_dataset.datasets[1].transform = test_transform
+-    train_unlabelled_test_trans.datasets[0].transform = test_transform
+-    train_unlabelled_test_trans.datasets[1].transform = test_transform
+-    train_labelled_test_trans.transform = test_transform
+-
+-
+-    # --------------------
+-    # DATALOADERS
+-    # --------------------
+-    train_loader = DataLoader(train_dataset, num_workers=args.num_workers, batch_size=args.batch_size, shuffle=False,
+-                              sampler=sampler, drop_last=True, pin_memory=True)
+-    test_loader_unlabelled = DataLoader(unlabelled_train_examples_test, num_workers=args.num_workers,
+-                                        batch_size=256, shuffle=False, pin_memory=False)
+-    test_loader_labelled = DataLoader(test_dataset, num_workers=args.num_workers,
+-                                      batch_size=256, shuffle=False, pin_memory=False)
+-
+-    train_all_test_trans_loader = DataLoader(train_all_test_trans, num_workers=args.num_workers,
+-                                      batch_size=256, shuffle=False, pin_memory=False)
+-    train_labelled_test_trans_loader = DataLoader(train_labelled_test_trans, num_workers=args.num_workers,
+-                                      batch_size=256, shuffle=False, pin_memory=False)
+-    train_unlabelled_test_trans_loader = DataLoader(train_unlabelled_test_trans, num_workers=args.num_workers,
+-                                      batch_size=256, shuffle=False, pin_memory=False)
++    if runtime is not None:
++        train_loader, test_loader_labelled, test_loader_unlabelled, train_all_test_trans_loader = runtime.build_dataloaders(args)
++    else:
++        # --------------------
++        # CONTRASTIVE TRANSFORM
++        # --------------------
++        train_transform, test_transform = get_transform(args.transform, image_size=args.image_size, args=args)
++        train_transform = ContrastiveLearningViewGenerator(base_transform=train_transform, n_views=args.n_views)
++        # --------------------
++        # DATASETS
++        # --------------------
++        train_dataset, test_dataset, unlabelled_train_examples_test, datasets = get_datasets(args.dataset_name,
++                                                                                             train_transform,
++                                                                                             test_transform,
++                                                                                             args)
++
++        seed = torch.randint(0, 100000, (1,)).item()
++        torch.manual_seed(seed)
++        torch.cuda.manual_seed(seed)
++        torch.cuda.manual_seed_all(seed)
++        np.random.seed(seed)
++        random.seed(seed)
++
++        # --------------------
++        # SAMPLER
++        # Sampler which balances labelled and unlabelled examples in each batch
++        # --------------------
++        label_len = len(train_dataset.labelled_dataset)
++        unlabelled_len = len(train_dataset.unlabelled_dataset)
++
++        sample_weights = [1 if i < label_len else label_len / unlabelled_len for i in range(len(train_dataset))]
++        sample_weights = torch.DoubleTensor(sample_weights)
++        sampler = torch.utils.data.WeightedRandomSampler(sample_weights, num_samples=len(train_dataset))
++
++        train_all_test_trans = deepcopy(train_dataset)
++        train_labelled_test_trans = deepcopy(train_dataset.labelled_dataset)
++        train_unlabelled_test_trans = deepcopy(train_dataset.unlabelled_dataset)
++
++        train_all_test_trans.labelled_dataset.transform = test_transform
++
++        train_all_test_trans.unlabelled_dataset.datasets[0].transform = test_transform
++        train_all_test_trans.unlabelled_dataset.datasets[1].transform = test_transform
++        train_unlabelled_test_trans.datasets[0].transform = test_transform
++        train_unlabelled_test_trans.datasets[1].transform = test_transform
++        train_labelled_test_trans.transform = test_transform
++
++
++        # --------------------
++        # DATALOADERS
++        # --------------------
++        train_loader = DataLoader(train_dataset, num_workers=args.num_workers, batch_size=args.batch_size, shuffle=False,
++                                  sampler=sampler, drop_last=True, pin_memory=True)
++        test_loader_unlabelled = DataLoader(unlabelled_train_examples_test, num_workers=args.num_workers,
++                                            batch_size=256, shuffle=False, pin_memory=False)
++        test_loader_labelled = DataLoader(test_dataset, num_workers=args.num_workers,
++                                          batch_size=256, shuffle=False, pin_memory=False)
++
++        train_all_test_trans_loader = DataLoader(train_all_test_trans, num_workers=args.num_workers,
++                                          batch_size=256, shuffle=False, pin_memory=False)
++        train_labelled_test_trans_loader = DataLoader(train_labelled_test_trans, num_workers=args.num_workers,
++                                          batch_size=256, shuffle=False, pin_memory=False)
++        train_unlabelled_test_trans_loader = DataLoader(train_unlabelled_test_trans, num_workers=args.num_workers,
++                                          batch_size=256, shuffle=False, pin_memory=False)
+ 
+     # ----------------------
+     # PROJECTION HEAD
+@@ -437,9 +604,11 @@ if __name__ == "__main__":
+ 
+     from model import vision_transformer as vits
+ 
+-
+-    cl_head = vits.__dict__['DINOHead'](in_dim=args.feat_dim, out_dim=65536, nlayers=args.num_mlp_layers)
+-    ce_head = CE_Head(in_dim=args.feat_dim, out_dim=args.mlp_out_dim, nlayers=args.num_mlp_layers)
++    if runtime is not None:
++        ce_head, cl_head = runtime.build_heads(args, CE_Head, vits.__dict__['DINOHead'])
++    else:
++        cl_head = vits.__dict__['DINOHead'](in_dim=args.feat_dim, out_dim=65536, nlayers=args.num_mlp_layers)
++        ce_head = CE_Head(in_dim=args.feat_dim, out_dim=args.mlp_out_dim, nlayers=args.num_mlp_layers)
+ 
+     cl_backbone = deepcopy(backbone)
+     ce_backbone = deepcopy(backbone)
+@@ -452,7 +621,12 @@ if __name__ == "__main__":
+     ce_head = ce_head.to(device)
+     cl_backbone = cl_backbone.to(device)
+     cl_head = cl_head.to(device)
+-    
+-    train_dual(ce_backbone, ce_head, cl_backbone, cl_head, train_loader, test_loader_labelled, args)
++
++    train_dual(
++        ce_backbone, ce_head, cl_backbone, cl_head, train_loader, test_loader_labelled, args,
++        runtime=runtime,
++        test_loader_unlabelled=test_loader_unlabelled,
++        distribution_loader=train_all_test_trans_loader,
++    )
+ 
+ 

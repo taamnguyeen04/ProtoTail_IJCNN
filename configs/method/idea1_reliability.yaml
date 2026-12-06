@@ -1,0 +1,31 @@
+# Paper method settings only. Native baseline/run settings belong to the external host config.
+variant: idea1_reliability
+method:
+  name: prototail
+  enabled: true
+  config:
+    num_slots: 3
+    part_weight: 0.5
+    part_loss_weight: 1.0
+    temperature: 0.1
+    gate_regularization_weight: 0.05
+    capacity_regularization_weight: 0.05
+    learning_rate: 0.05
+    gate_learning_rate: 0.1
+    shared_backbone_learning_rate: 0.01
+    prototype_warmup_epochs: 30
+    novel_prototype_end_epoch: 60
+    prototype_momentum: 0.99
+    pseudo_confidence: 0.7
+    use_spatial_loss: false
+    spatial_loss_weight: 0.05
+    spatial_loss_start_epoch: 50
+    enable_pseudo_labeling: false
+    enable_novel_pseudo: false
+    eval_feature_mode: original_parts_concat
+    candidate_loss_weight: 0.1
+paper_pseudo_component:
+  known_selector_enabled: false
+  novel_selector_enabled: false
+  promotion_enabled: false
+  extra_inline_pseudo_ce_enabled: false
